@@ -1,0 +1,302 @@
+// ==UserScript==
+// @name         AutoDL 实例与自动租赁
+// @namespace    AutoDL-Monitor
+// @version      2.0.1
+// @homepageURL  https://github.com/TwY11/AutoDL-Monitor
+// @updateURL    https://raw.githubusercontent.com/TwY11/AutoDL-Monitor/main/AutoDL.user.js
+// @downloadURL  https://raw.githubusercontent.com/TwY11/AutoDL-Monitor/main/AutoDL.user.js
+// @description  从实例列表克隆或使用基础镜像新租，一次一台，按量单卡。
+// @match        https://www.autodl.com/*
+// @grant        GM_notification
+// @noframes
+// @run-at       document-idle
+// ==/UserScript==
+(() => {
+'use strict';
+const LIST='/console/instance/list', NEW='/create', CLONE='/cloneInstance';
+const KEY='adl-v2-order', S=sessionStorage, L=localStorage, sleep=n=>new Promise(r=>setTimeout(r,n));
+const all=(q,p=document)=>Array.from(p.querySelectorAll(q)), txt=e=>e?.innerText?.trim()||'';
+const visible=e=>!!e?.getClientRects().length && getComputedStyle(e).visibility!=='hidden';
+const exact=(q,s,p)=>all(q,p).find(e=>visible(e)&&txt(e)===s);
+const labels=()=>all('label').filter(e=>visible(e)&&e.querySelector('input'));
+const input=e=>e?.querySelector('input'), yes=e=>!!input(e)?.checked;
+const checked=s=>labels().some(e=>txt(e)===s&&yes(e));
+const q=()=>new URLSearchParams(location.search);
+const path=()=>location.pathname.replace(/\/$/,'');
+const busy=()=>all('.el-loading-mask,.el-message-box__wrapper,[role=dialog]').some(visible);
+const read=(store,k)=>JSON.parse(store.getItem(k)||'null');
+const order=()=>read(L,KEY);
+const err=s=>{throw Error(s)};
+const notify=s=>{try{GM_notification({title:'AutoDL 自动租赁',text:s,timeout:20000})}catch{document.title=s}};
+function instances(){
+ return all('tr').flatMap(r=>{
+   let c=r.cells;if(c.length<4||!visible(r))return [];
+   let [host,id,...name]=txt(c[0]).split(/\n+/).map(x=>x.trim());
+   if(!/^[\w]+-[\w]+$/.test(id||'')||!host.includes('/'))return [];
+   return [{r,id,host,name:name.join(' '),state:txt(c[1]).replace(/\n/g,' · '),gpu:txt(c[2]).split('\n')[0]}];
+ });
+}
+function models(){
+ return labels().flatMap(l=>{
+   let m=txt(l).match(/^(.+?)\s*[（(](\d+)\s*\/\s*(\d+)[）)]$/);
+   return m&&input(l).type==='checkbox'&&!/^CPU/i.test(m[1])?[{l,name:m[1].trim(),free:+m[2],total:+m[3]}]:[];
+ });
+}
+const area=()=>labels().find(l=>yes(l)&&/区$/.test(txt(l))&&input(l).type==='radio');
+const image=()=>all('input').find(e=>visible(e)&&e.placeholder?.includes('框架名称'))?.value||'';
+function config(){
+ const clone=path()===CLONE,p=q(),zone=txt(area()),id=clone?p.get('id'):'';
+ if(!zone||!checked('按量计费')||!checked('1')||(!clone&&path()!==NEW))return null;
+ if(clone&&(!id||!document.body.innerText.includes(id)||p.get('copy_data_disk')!=='1'||p.get('expand_size')!=='0'))return null;
+ if(!clone&&(!checked('基础镜像')||!image()))return null;
+ let img=clone?p.get('image_cuda'):image().split('/').pop().trim();
+ if(!/^\d+\.\d+$/.test(img||''))return null;
+ return {zone,id,im:clone?location.search:image(),cuda:img};
+}
+function version(s){let [a,b]=s.split('.');return +a*1000+ +b}
+function hosts(model,cuda,cap){
+ return all('tr').flatMap(r=>{
+  const c=r.cells;if(!visible(r)||c.length!==9||txt(c[2]).split('\n')[0].trim()!==model)return [];
+  const radio=r.querySelector('input[type=radio]'),m=txt(c[7]).match(/CUDA\s*[:：]\s*(\d+\.\d+)/i);
+  const price=Number(txt(c[8]).match(/[￥¥]\s*([\d.]+)\s*\/时/)?.[1]);
+  if(!radio||radio.disabled||!/^\s*[1-9]\d*\s*\//.test(txt(c[3]))||!m||version(m[1])<version(cuda)||!(price>0&&price<=cap))return [];
+  return [{r,radio,id:txt(c[0]),price,model}];
+ }).sort((a,b)=>a.price-b.price);
+}
+const panel=document.createElement('div');
+panel.style.cssText='position:fixed;right:14px;top:74px;z-index:1999;max-width:94vw';
+const root=panel.attachShadow({mode:'open'}), $=id=>root.getElementById(id);
+root.innerHTML=`<style>
+*{box-sizing:border-box}section{font:14px/1.5 system-ui,sans-serif;width:340px;max-width:94vw;background:white;color:#183045;border:1px solid #c6d9df;box-shadow:0 5px 28px #14364829;border-radius:14px;overflow:hidden}
+header{padding:12px 15px;background:#103747;color:white;cursor:pointer;font-weight:600}main{padding:14px;max-height:72vh;overflow:auto}
+select,input,button{font:inherit;padding:7px;border:1px solid #b4c7cc;border-radius:7px;background:white;color:#103747;width:100%;margin:3px 0 8px}
+button{cursor:pointer}button.go{background:#007763;color:white;border:none}button:disabled{opacity:.55;cursor:default}
+small,output{display:block;white-space:pre-line;overflow-wrap:anywhere;padding:5px 0 10px}output{font-size:13px;color:#065949;background:#edf7f4;padding:9px;border-radius:6px}
+nav{display:flex;gap:6px}[hidden]{display:none!important}</style>
+<section><header id="fold">AutoDL　自动租赁　 v2.0.1　　 － / ＋</header><main id="main">
+<nav><button id="list">我的实例 / 克隆</button><button id="new">租用新实例</button></nav>
+<div id="sources"><select id="source"></select><small id="info"></small><button id="clone" class="go">克隆所选实例 · 复制数据盘</button><button id="refresh">刷新实例状态</button></div>
+<div id="rent"><small id="summary"></small>目标显卡<select id="gpu"></select>备选显卡<select id="alt"></select>
+最高单价（元 / 小时）<input id="cap" type="number" min="0.01" step="0.01" placeholder="必填，不超过此价格">
+<small>按量 · 单卡 · 一台 · 不扩容。先选好地区和镜像。每轮约 5 秒，发现合适主机自动付费创建。</small>
+<button class="go" id="start">开始监控并自动租赁</button></div>
+<button id="stop" hidden>停止监控</button><output id="msg">正在读取页面…</output>
+<button id="reset" hidden>已核对实例列表，解除提交锁</button></main></section>`;
+const say=s=>$('msg').textContent=s;
+$('fold').onclick=()=>$('main').hidden=!$('main').hidden;
+let task=null, running=false, current='',deadline=0;
+function render(){
+ let p=path(),list=p===LIST, rent=[NEW,CLONE].includes(p);
+ if(!list&&!rent){panel.remove();return}
+ if(!panel.isConnected)document.body.append(panel);
+ $('sources').hidden=!list;$('rent').hidden=!rent;
+ let o=order(),locked=!!o;
+ $('stop').hidden=o?.state!=='watch';
+ $('reset').hidden=!(o&&(o.state==='submit'||Date.now()-o.time>90000)&&list);
+ for(const id of ['start','alt','gpu','cap','clone','new','source'])$(id).disabled=locked;
+ if(locked&&(!running||o.state==='submit'))say(o.state==='submit'?'已尝试提交 '+o.model+'。请在实例列表核实，未确认前禁止重复下单。':'监控任务已锁定：'+o.models.join(' / ')+'。可在此停止。');
+ if(list){
+  let rows=instances(),sel=$('source'),old=sel.value||S.getItem('adl-last');
+  let items=rows.map(i=>[i.id,i.host+' · '+i.name+' · '+i.state]);
+  options(sel,items,old);
+  let i=rows.find(x=>x.id===sel.value);
+  $('info').textContent=i?[i.id,i.state,i.gpu].join('\n'):'当前页无可识别实例';
+  $('clone').disabled=locked||!i||!i.state.startsWith('已关机');
+  if(!locked)say('读取当前列表页。仅对已关机实例发起克隆，不自动关机。');
+ }else{
+  let c=config(),ms=models(),items=ms.map(x=>[x.name,x.name+'　'+x.free+'/'+x.total]);
+  options($('gpu'),items,$('gpu').value||'RTX 3090');
+  options($('alt'),[['','无'],...items],$('alt').dataset.ready?$('alt').value:'RTX 3080 Ti');
+  if(ms.length)$('alt').dataset.ready='1';
+  $('summary').textContent=c?(c.id?'克隆 · '+c.id+' · 复制数据盘':'新租 · '+c.im)+'\n'+c.zone+' · CUDA '+c.cuda:'请核对单卡、按量、基础镜像或克隆参数';
+  $('start').disabled=locked||!c||!ms.length;
+  if(!locked&&!deadline)say('待启动。只在一个标签页运行，先停用旧脚本。');
+ }
+}
+function options(el,items,want){
+ let sig=JSON.stringify(items);
+ if(el.dataset.sig===sig)return;
+ el.dataset.sig=sig;el.replaceChildren(...items.map(([v,t])=>new Option(t,v)));
+ if(items.some(([v])=>v===want))el.value=want;
+}
+$('source').onchange=()=>{S.setItem('adl-last',$('source').value);render()};
+$('refresh').onclick=()=>location.reload();
+$('list').onclick=()=>{if(!order()||order().state!=='watch'||confirm('离开本页将中断本页监控，继续？'))location.assign(LIST)};
+$('new').onclick=()=>{if(!order())location.assign(NEW)};
+$('clone').onclick=async()=>{
+ try{
+  if(order())return;
+  const i=instances().find(v=>v.id===$('source').value);
+  if(!i?.state.startsWith('已关机'))return;
+  S.setItem('adl-last',i.id);
+  const more=exact('button','更多',i.r);if(!more)return err('未找到更多菜单');
+  more.click();await sleep(450);
+  const menus=all('li').filter(e=>visible(e)&&/^克隆实例/.test(txt(e)));
+  if(menus.length!==1)return err('请手动选择该行的更多 → 克隆实例');
+  menus[0].click();await sleep(650);
+  const d=all('[role=dialog],.el-dialog').find(e=>visible(e)&&txt(e).includes('克隆实例'));
+  const disk=d&&exact('label','数据盘',d);
+  if(!disk)return err('请在克隆弹窗手动勾选数据盘并继续');
+  if(!yes(disk))disk.click();
+  await sleep(250);
+  if(yes(disk)&&yes(exact('label','系统盘',d)))exact('button','继续',d)?.click();
+ }catch(e){alert(e.message)}
+};
+function atomic(fn){
+ if(!navigator.locks)return err('浏览器不支持跨标签锁，未下单');
+ return navigator.locks.request(KEY,fn);
+}
+function clear(s){
+ running=false;task=null;S.removeItem(KEY);deadline=1;say(s);render();
+}
+$('stop').onclick=()=>atomic(()=>{if(order()?.state==='watch'){L.removeItem(KEY);clear('已停止监控')}});
+$('reset').onclick=()=>{
+ if(path()!==LIST||!confirm('已核查订单和实例，确定解除锁？此操作不会取消已提交的订单。'))return;
+ let before=L.getItem(KEY);
+ atomic(()=>{if(before===L.getItem(KEY)){L.removeItem(KEY);clear('已解锁')}})
+};
+function save(t){L.setItem(KEY,JSON.stringify(t))}
+function valid(){
+ let o=order();return task&&o?.token===task.token&&o.state==='watch'&&S.getItem(KEY)===task.token&&location.href===task.url;
+}
+function guard(){
+ if(!valid())err('任务已停止或页面已改变');
+ if(/操作频繁|请求频繁|访问过于频繁|验证码|请先登录|登录已过期|Too Many Requests/i.test(document.body.innerText))err('登录或限流异常');
+}
+async function pause(msg){
+ await atomic(()=>{if(task&&order()?.token===task.token&&order().state==='watch')L.removeItem(KEY)});
+ clear(msg);notify(msg);
+}
+$('start').onclick=async()=>{
+ try{
+  let c=config(),cap=+$('cap').value,models=[...new Set([$('gpu').value,$('alt').value].filter(Boolean))];
+  if(Object.keys(S).some(k=>/^autodl_monitor_\d+$/.test(k)&&S.getItem(k)==='1'))return alert('请先停止旧版监控并关闭旧标签页，重新打开租赁页');
+  if(!c||!models.length||!Number.isFinite(cap)||cap<=0)return alert('请填写最高时价并核对配置');
+  if(!confirm([c.id?'克隆 '+c.id+'，复制数据盘':'新租 '+c.im,c.zone+' · '+models.join(' / '),'单卡按量，最高 ￥'+cap+'/时，不扩容。','自动提交一台，开机后持续计费，确认启动？'].join('\n')))return;
+  await atomic(()=>{
+   if(order())return err('已有任务或未核实的提交');
+   task={...c,cap,models,url:location.href,token:crypto.randomUUID(),state:'watch',time:Date.now()};
+   S.setItem(KEY,task.token);save(task);
+  });
+  location.reload();
+ }catch(e){alert(e.message)}
+};
+const same=()=>{let c=config();return c&&['zone','id','im','cuda'].every(k=>task[k]===c[k])};
+async function settle(ms=450){
+ await sleep(ms);guard();
+ for(let n=0;n<16&&busy();n++){await sleep(250);guard()}
+ if(busy())err('页面有弹窗或未加载完成，已暂停');
+}
+async function choose(name){
+ let get=()=>models().find(x=>x.name===name);
+ let g=get();if(!g||input(g.l).disabled)return false;
+ if(!yes(g.l)){g.l.click();await settle()}
+ for(const m of models()){
+  if(m.name!==name&&yes(m.l)){m.l.click();await settle()}
+ }
+ return yes(get()?.l)&&models().filter(m=>yes(m.l)).length===1;
+}
+function verify(h){
+ guard();
+ const s=document.body.innerText,model=models().filter(m=>yes(m.l));
+ if(!same()||busy()||!task.id&&!document.body.innerText.replace(/\s+/g,'').includes(h.model.replace(/\s+/g,'')+'*1卡')||model.length!==1||model[0].name!==h.model||!model[0].free)err('配置已变化，已停止');
+ const picked=hosts(h.model,task.cuda,task.cap).find(x=>x.radio.checked&&x.id===h.id&&x.price===h.price);
+ const price=Number(s.match(/配置费用[：:]\s*[￥¥]\s*([\d.]+)\s*\/时/)?.[1]);
+ if(!picked||!h.id||price!==h.price||price>task.cap)err('主机或价格未能核实');
+ const exp=all('input').find(e=>visible(e)&&e.placeholder?.includes('容量范围'));
+ if(!labels().some(l=>txt(l)==='需要扩容')||checked('需要扩容')||exp&&Number(exp.value)!==0)err('数据盘扩容未关闭');
+ const daily=s.match(/日常费用[：:]\s*[￥¥]\s*([\d.]+)/);
+ if(daily&&Number(daily[1])!==0)err('发现额外日费');
+ const buttons=all('button').filter(b=>visible(b)&&txt(b)==='创建并开机');
+ if(buttons.length!==1||buttons[0].disabled||buttons[0].matches('.is-disabled,.is-loading,[aria-disabled=true]'))err('创建按钮不可用');
+ return buttons[0];
+}
+async function submit(h){
+ await atomic(()=>{
+  let btn=verify(h);
+  task={...task,state:'submit',model:h.model,host:h.id,price:h.price,time:Date.now()};
+  save(task);
+  if(order()?.state!=='submit'||order()?.token!==task.token)err('提交锁写入失败');
+  say('已锁定 '+h.model+'，提交中…');btn.click();
+ });
+ for(let i=0;i<40;i++){
+  await sleep(300);
+  if(path()===LIST||location.href!==task.url)break;
+  let dialogs=all('[role=dialog],.el-message-box,.el-message').filter(visible);
+  if(dialogs.some(d=>txt(d).includes('该主机空闲GPU数量不足，请更换主机'))){
+   await atomic(()=>{
+    if(order()?.token!==task.token||order().state!=='submit')return;
+    task={...task,state:'watch',time:Date.now()};save(task);
+   });
+   if(valid())return retry('平台明确提示无卡');
+   break;
+  }
+ }
+ S.removeItem(KEY);running=false;
+ notify('已尝试创建 '+h.model+'，请核对实例列表。自动下单已锁定。');render();
+}
+async function retry(reason){
+ guard();say(reason+'，等待刷新…');
+ await sleep(Math.max(600,5000-performance.now()));
+ if(valid()&&same()&&!busy())location.reload();
+ else if(valid()&&reason==='平台明确提示无卡')location.reload();
+ else err('页面或配置已改变');
+}
+async function cycle(){
+ running=true;render();say('正在读取实例和库存…');
+ for(let n=0;n<60;n++){
+  guard();
+  if(area()&&models().length&&checked('按量计费')&&checked('1')&&!busy())break;
+  await sleep(250);
+ }
+ guard();
+ if(!task.id&&txt(area())!==task.zone){
+  let z=exact('label',task.zone);if(!z||input(z)?.disabled)err('地区不可选');
+  z.click();await settle(850);
+ }
+ for(let n=0;n<25&&!same();n++)await sleep(300);
+ guard();if(!same())err('地区、计费、卡数或镜像与启动时不符');
+ const available=models().filter(m=>task.models.includes(m.name)&&m.free>0&&m.total>=m.free);
+ if(!models().some(m=>task.models.includes(m.name)))err('页面中没有指定型号');
+ const candidates=[];
+ for(const m of available){
+  guard();say('核对 '+m.name+' 的实际可租主机…');
+  if(await choose(m.name)){
+   await settle(350);candidates.push(...hosts(m.name,task.cuda,task.cap));
+  }
+ }
+ let best=candidates.sort((a,b)=>a.price-b.price)[0];
+ if(!best)return retry(available.length?'暂时无符合条件的主机':'暂无空闲');
+ if(!await choose(best.model))return retry('主机已变化');
+ let h=hosts(best.model,task.cuda,task.cap)[0];
+ if(!h)return retry('主机已变化');
+ if(!h.radio.checked){(h.radio.closest('label')||h.radio).click();await settle(650)}
+ if(checked('需要扩容')){
+  const exp=all('input').find(e=>visible(e)&&e.placeholder?.includes('容量范围'));
+  if(!exp||Number(exp.value)!==0)err('发现数据盘扩容，请手动核对');
+  exact('label','需要扩容').click();await settle();
+ }
+ await settle(350);await submit(h);
+}
+// 手动点创建时停止本标签页的自动循环，避免两次提交。
+document.addEventListener?.('click',e=>{
+ if(!e.isTrusted||!valid()||txt(e.target.closest?.('button'))!=='创建并开机')return;
+ task={...task,state:'submit',model:'手动创建',time:Date.now()};
+ save(task);S.removeItem(KEY);running=false;
+},true);
+function startCycle(){
+ const o=order();
+ if(o?.state==='watch'&&o.token===S.getItem(KEY)&&o.url===location.href){
+  task=o;
+  cycle().catch(e=>{
+   if(order()?.state==='submit'){S.removeItem(KEY);running=false;render();notify('未确认订单，请检查实例列表');return}
+   pause(e.message);
+  });
+ }
+}
+setInterval(()=>{
+ if(current!==location.href){current=location.href;deadline=0}
+ render();
+},1000);
+render();startCycle();
+})();
