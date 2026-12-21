@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AutoDL 实例与自动租赁
 // @namespace    AutoDL-Monitor
-// @version      2.0.1
+// @version      2.0.2
 // @homepageURL  https://github.com/TwY11/AutoDL-Monitor
 // @updateURL    https://raw.githubusercontent.com/TwY11/AutoDL-Monitor/main/AutoDL.user.js
 // @downloadURL  https://raw.githubusercontent.com/TwY11/AutoDL-Monitor/main/AutoDL.user.js
@@ -73,7 +73,7 @@ select,input,button{font:inherit;padding:7px;border:1px solid #b4c7cc;border-rad
 button{cursor:pointer}button.go{background:#007763;color:white;border:none}button:disabled{opacity:.55;cursor:default}
 small,output{display:block;white-space:pre-line;overflow-wrap:anywhere;padding:5px 0 10px}output{font-size:13px;color:#065949;background:#edf7f4;padding:9px;border-radius:6px}
 nav{display:flex;gap:6px}[hidden]{display:none!important}</style>
-<section><header id="fold">AutoDL　自动租赁　 v2.0.1　　 － / ＋</header><main id="main">
+<section><header id="fold">AutoDL　自动租赁　 v2.0.2　　 － / ＋</header><main id="main">
 <nav><button id="list">我的实例 / 克隆</button><button id="new">租用新实例</button></nav>
 <div id="sources"><select id="source"></select><small id="info"></small><button id="clone" class="go">克隆所选实例 · 复制数据盘</button><button id="refresh">刷新实例状态</button></div>
 <div id="rent"><small id="summary"></small>目标显卡<select id="gpu"></select>备选显卡<select id="alt"></select>
@@ -101,7 +101,8 @@ function render(){
   options(sel,items,old);
   let i=rows.find(x=>x.id===sel.value);
   $('info').textContent=i?[i.id,i.state,i.gpu].join('\n'):'当前页无可识别实例';
-  $('clone').disabled=locked||!i||!i.state.startsWith('已关机');
+  $('source').disabled=locked||openingClone;
+  $('clone').disabled=locked||openingClone||!i||!i.state.startsWith('已关机');
   if(!locked)say('读取当前列表页。仅对已关机实例发起克隆，不自动关机。');
  }else{
   let c=config(),ms=models(),items=ms.map(x=>[x.name,x.name+'　'+x.free+'/'+x.total]);
@@ -123,24 +124,75 @@ $('source').onchange=()=>{S.setItem('adl-last',$('source').value);render()};
 $('refresh').onclick=()=>location.reload();
 $('list').onclick=()=>{if(!order()||order().state!=='watch'||confirm('离开本页将中断本页监控，继续？'))location.assign(LIST)};
 $('new').onclick=()=>{if(!order())location.assign(NEW)};
+let openingClone=false;
+async function waitClone(find,ms=4000){
+ const end=Date.now()+ms;
+ do{const el=find();if(el)return el;await sleep(80)}while(Date.now()<end);
+ return null;
+}
+function cloneItem(more){
+ const wrapper=more.closest('.el-dropdown');
+ const ids=[more.getAttribute('aria-controls'),wrapper?.getAttribute('aria-describedby')];
+ for(const id of ids){
+  const menu=id&&document.getElementById(id);
+  if(!menu||!visible(menu)||menu.closest('[aria-hidden="true"]'))continue;
+  const items=all('li,[role=menuitem]',menu).filter(el=>visible(el)&&
+    /^克隆实例(新)?$/.test(txt(el).replace(/\s+/g,''))&&
+    !el.matches('[aria-disabled=true],.is-disabled,[disabled]'));
+  if(items.length===1)return items[0];
+ }
+ return null;
+}
+function cloneDialog(){
+ return all('.el-dialog,[role=dialog]').find(e=>visible(e)&&txt(e).includes('克隆实例')&&exact('label','系统盘',e)&&exact('label','数据盘',e));
+}
 $('clone').onclick=async()=>{
+ if(openingClone||order())return;
+ const id=$('source').value;
+ const selected=()=>instances().find(v=>v.id===id&&v.state.startsWith('已关机'));
+ const i=selected();if(!i)return;
+ openingClone=true;render();
  try{
-  if(order())return;
-  const i=instances().find(v=>v.id===$('source').value);
-  if(!i?.state.startsWith('已关机'))return;
-  S.setItem('adl-last',i.id);
-  const more=exact('button','更多',i.r);if(!more)return err('未找到更多菜单');
-  more.click();await sleep(450);
-  const menus=all('li').filter(e=>visible(e)&&/^克隆实例/.test(txt(e)));
-  if(menus.length!==1)return err('请手动选择该行的更多 → 克隆实例');
-  menus[0].click();await sleep(650);
-  const d=all('[role=dialog],.el-dialog').find(e=>visible(e)&&txt(e).includes('克隆实例'));
-  const disk=d&&exact('label','数据盘',d);
-  if(!disk)return err('请在克隆弹窗手动勾选数据盘并继续');
+  if(busy()||cloneDialog())err('请先关闭已打开的弹窗，再点击克隆');
+  const more=exact('button','更多',i.r);
+  if(!more)err('所选行未找到更多按钮，请刷新实例列表');
+  const check=()=>{
+   if(order()||path()!==LIST||$('source').value!==id||selected()?.r!==i.r||!i.r.contains(more))
+    err('源实例或页面已改变，已取消本次操作');
+  };
+  S.setItem('adl-last',id);
+  say('正在打开所选实例的克隆菜单…');
+  more.scrollIntoView({block:'nearest',inline:'nearest'});
+  const drop=more.closest('.el-dropdown');
+  if(!cloneItem(more)){
+   // Element 的悬停菜单可能将事件绑定在外层或按钮上。
+   for(const target of [drop,more].filter(Boolean)){
+    target.dispatchEvent(new MouseEvent('mouseenter',{view:window}));
+   }
+   more.dispatchEvent(new MouseEvent('mouseover',{view:window,bubbles:true}));
+  }
+  let item=await waitClone(()=>cloneItem(more),1300);
+  if(!item){
+   check();more.click();
+   item=await waitClone(()=>cloneItem(more));
+  }
+  check();
+  if(!item||item!==cloneItem(more))err('所选实例的克隆菜单未展开或不可用，请检查关机状态后重试');
+  item.click();
+  const d=await waitClone(cloneDialog);
+  if(!d)err('未检测到克隆弹窗，请检查页面提示');
+  check();
+  const disk=exact('label','数据盘',d);
   if(!yes(disk))disk.click();
-  await sleep(250);
-  if(yes(disk)&&yes(exact('label','系统盘',d)))exact('button','继续',d)?.click();
+  const next=await waitClone(()=>{
+   const b=exact('button','继续',d);
+   return visible(d)&&yes(exact('label','数据盘',d))&&yes(exact('label','系统盘',d))&&b&&!b.disabled&&b;
+  });
+  check();
+  if(!next)err('未确认两个磁盘均已勾选，请检查克隆弹窗');
+  next.click();
  }catch(e){alert(e.message)}
+ finally{openingClone=false;render()}
 };
 function atomic(fn){
  if(!navigator.locks)return err('浏览器不支持跨标签锁，未下单');
