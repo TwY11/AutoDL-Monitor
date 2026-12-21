@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AutoDL 实例与自动租赁
 // @namespace    AutoDL-Monitor
-// @version      2.0.2
+// @version      2.0.3
 // @homepageURL  https://github.com/TwY11/AutoDL-Monitor
 // @updateURL    https://raw.githubusercontent.com/TwY11/AutoDL-Monitor/main/AutoDL.user.js
 // @downloadURL  https://raw.githubusercontent.com/TwY11/AutoDL-Monitor/main/AutoDL.user.js
@@ -73,7 +73,7 @@ select,input,button{font:inherit;padding:7px;border:1px solid #b4c7cc;border-rad
 button{cursor:pointer}button.go{background:#007763;color:white;border:none}button:disabled{opacity:.55;cursor:default}
 small,output{display:block;white-space:pre-line;overflow-wrap:anywhere;padding:5px 0 10px}output{font-size:13px;color:#065949;background:#edf7f4;padding:9px;border-radius:6px}
 nav{display:flex;gap:6px}[hidden]{display:none!important}</style>
-<section><header id="fold">AutoDL　自动租赁　 v2.0.2　　 － / ＋</header><main id="main">
+<section><header id="fold">AutoDL　自动租赁　 v2.0.3　　 － / ＋</header><main id="main">
 <nav><button id="list">我的实例 / 克隆</button><button id="new">租用新实例</button></nav>
 <div id="sources"><select id="source"></select><small id="info"></small><button id="clone" class="go">克隆所选实例 · 复制数据盘</button><button id="refresh">刷新实例状态</button></div>
 <div id="rent"><small id="summary"></small>目标显卡<select id="gpu"></select>备选显卡<select id="alt"></select>
@@ -167,9 +167,9 @@ $('clone').onclick=async()=>{
   if(!cloneItem(more)){
    // Element 的悬停菜单可能将事件绑定在外层或按钮上。
    for(const target of [drop,more].filter(Boolean)){
-    target.dispatchEvent(new MouseEvent('mouseenter',{view:window}));
+    target.dispatchEvent(new MouseEvent('mouseenter'));
    }
-   more.dispatchEvent(new MouseEvent('mouseover',{view:window,bubbles:true}));
+   more.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));
   }
   let item=await waitClone(()=>cloneItem(more),1300);
   if(!item){
