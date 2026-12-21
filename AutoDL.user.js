@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AutoDL 实例与自动租赁
 // @namespace    AutoDL-Monitor
-// @version      2.0.3
+// @version      2.0.4
 // @homepageURL  https://github.com/TwY11/AutoDL-Monitor
 // @updateURL    https://raw.githubusercontent.com/TwY11/AutoDL-Monitor/main/AutoDL.user.js
 // @downloadURL  https://raw.githubusercontent.com/TwY11/AutoDL-Monitor/main/AutoDL.user.js
@@ -73,7 +73,7 @@ select,input,button{font:inherit;padding:7px;border:1px solid #b4c7cc;border-rad
 button{cursor:pointer}button.go{background:#007763;color:white;border:none}button:disabled{opacity:.55;cursor:default}
 small,output{display:block;white-space:pre-line;overflow-wrap:anywhere;padding:5px 0 10px}output{font-size:13px;color:#065949;background:#edf7f4;padding:9px;border-radius:6px}
 nav{display:flex;gap:6px}[hidden]{display:none!important}</style>
-<section><header id="fold">AutoDL　自动租赁　 v2.0.3　　 － / ＋</header><main id="main">
+<section><header id="fold">AutoDL　自动租赁　 v2.0.4　　 － / ＋</header><main id="main">
 <nav><button id="list">我的实例 / 克隆</button><button id="new">租用新实例</button></nav>
 <div id="sources"><select id="source"></select><small id="info"></small><button id="clone" class="go">克隆所选实例 · 复制数据盘</button><button id="refresh">刷新实例状态</button></div>
 <div id="rent"><small id="summary"></small>目标显卡<select id="gpu"></select>备选显卡<select id="alt"></select>
@@ -85,6 +85,34 @@ nav{display:flex;gap:6px}[hidden]{display:none!important}</style>
 const say=s=>$('msg').textContent=s;
 $('fold').onclick=()=>$('main').hidden=!$('main').hidden;
 let task=null, running=false, current='',deadline=0;
+// 面板按标签页、模式和地区保留选择，运行中的订单优先。
+function prefKey(){
+ const zone=txt(area());
+ return zone?'adl-gpu-v1:'+path()+':'+zone:'';
+}
+function listedGPU(names){return names.every(name=>models().some(m=>m.name===name))}
+function rememberGPU(){
+ const key=prefKey();
+ if(key&&key===$('gpu').dataset.zone&&$('gpu').value&&!order())
+  S.setItem(key,JSON.stringify([$('gpu').value,$('alt').value]));
+}
+function drawGPU(o,ms,items){
+ const key=prefKey(),active=o&&o.url===location.href?o:null;
+ const saved=key&&read(S,key);
+ const has=name=>ms.some(m=>m.name===name);
+ const [primary,backup='']=active?.models||saved||[
+  has('RTX 3090')?'RTX 3090':ms[0]?.name||'',
+  has('RTX 3080 Ti')&&has('RTX 3090')?'RTX 3080 Ti':''
+ ];
+ const missing=[primary,backup].filter(n=>n&&!has(n));
+ for(const name of new Set(missing))items.push([name,name+'（当前列表未显示）']);
+ $('gpu').dataset.zone=key;
+ options($('gpu'),items,primary);
+ options($('alt'),[['','无'],...items],backup);
+ if(active)$('cap').value=String(active.cap);
+ return !!key&&!!primary&&!missing.length;
+}
+for(const id of ['gpu','alt'])$(id).onchange=()=>{rememberGPU();render()};
 function render(){
  let p=path(),list=p===LIST, rent=[NEW,CLONE].includes(p);
  if(!list&&!rent){panel.remove();return}
@@ -106,16 +134,15 @@ function render(){
   if(!locked)say('读取当前列表页。仅对已关机实例发起克隆，不自动关机。');
  }else{
   let c=config(),ms=models(),items=ms.map(x=>[x.name,x.name+'　'+x.free+'/'+x.total]);
-  options($('gpu'),items,$('gpu').value||'RTX 3090');
-  options($('alt'),[['','无'],...items],$('alt').dataset.ready?$('alt').value:'RTX 3080 Ti');
-  if(ms.length)$('alt').dataset.ready='1';
+  const ready=drawGPU(o,ms,items);
   $('summary').textContent=c?(c.id?'克隆 · '+c.id+' · 复制数据盘':'新租 · '+c.im)+'\n'+c.zone+' · CUDA '+c.cuda:'请核对单卡、按量、基础镜像或克隆参数';
-  $('start').disabled=locked||!c||!ms.length;
+  $('start').disabled=locked||!c||!ms.length||!ready;
+  if(!locked&&ms.length&&!ready){say('已选型号不在当前列表，请重新选择或将备选设为无。');return}
   if(!locked&&!deadline)say('待启动。只在一个标签页运行，先停用旧脚本。');
  }
 }
 function options(el,items,want){
- let sig=JSON.stringify(items);
+ let sig=JSON.stringify([items,want]);
  if(el.dataset.sig===sig)return;
  el.dataset.sig=sig;el.replaceChildren(...items.map(([v,t])=>new Option(t,v)));
  if(items.some(([v])=>v===want))el.value=want;
@@ -224,6 +251,8 @@ $('start').onclick=async()=>{
   let c=config(),cap=+$('cap').value,models=[...new Set([$('gpu').value,$('alt').value].filter(Boolean))];
   if(Object.keys(S).some(k=>/^autodl_monitor_\d+$/.test(k)&&S.getItem(k)==='1'))return alert('请先停止旧版监控并关闭旧标签页，重新打开租赁页');
   if(!c||!models.length||!Number.isFinite(cap)||cap<=0)return alert('请填写最高时价并核对配置');
+  if(prefKey()!==$('gpu').dataset.zone||!$('gpu').value||!listedGPU(models))return alert('请重新核对地区和显卡型号');
+  rememberGPU();
   if(!confirm([c.id?'克隆 '+c.id+'，复制数据盘':'新租 '+c.im,c.zone+' · '+models.join(' / '),'单卡按量，最高 ￥'+cap+'/时，不扩容。','自动提交一台，开机后持续计费，确认启动？'].join('\n')))return;
   await atomic(()=>{
    if(order())return err('已有任务或未核实的提交');
