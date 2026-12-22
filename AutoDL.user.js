@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AutoDL 实例与自动租赁
 // @namespace    AutoDL-Monitor
-// @version      2.0.4
+// @version      2.0.5
 // @homepageURL  https://github.com/TwY11/AutoDL-Monitor
 // @updateURL    https://raw.githubusercontent.com/TwY11/AutoDL-Monitor/main/AutoDL.user.js
 // @downloadURL  https://raw.githubusercontent.com/TwY11/AutoDL-Monitor/main/AutoDL.user.js
@@ -43,12 +43,14 @@ function models(){
  });
 }
 const area=()=>labels().find(l=>yes(l)&&/区$/.test(txt(l))&&input(l).type==='radio');
-const image=()=>all('input').find(e=>visible(e)&&e.placeholder?.includes('框架名称'))?.value||'';
+const imageBox=()=>all('input').find(e=>visible(e)&&e.placeholder?.includes('框架名称'));
+const parts=s=>s.split('/').map(v=>v.trim());
+const image=()=>parts(imageBox()?.value||'').join(' / ');
 function config(){
  const clone=path()===CLONE,p=q(),zone=txt(area()),id=clone?p.get('id'):'';
  if(!zone||!checked('按量计费')||!checked('1')||(!clone&&path()!==NEW))return null;
  if(clone&&(!id||!document.body.innerText.includes(id)||p.get('copy_data_disk')!=='1'||p.get('expand_size')!=='0'))return null;
- if(!clone&&(!checked('基础镜像')||!image()))return null;
+ if(!clone&&(!checked('基础镜像')||parts(image()).length!==4||!parts(image()).every(Boolean)))return null;
  let img=clone?p.get('image_cuda'):image().split('/').pop().trim();
  if(!/^\d+\.\d+$/.test(img||''))return null;
  return {zone,id,im:clone?location.search:image(),cuda:img};
@@ -73,7 +75,7 @@ select,input,button{font:inherit;padding:7px;border:1px solid #b4c7cc;border-rad
 button{cursor:pointer}button.go{background:#007763;color:white;border:none}button:disabled{opacity:.55;cursor:default}
 small,output{display:block;white-space:pre-line;overflow-wrap:anywhere;padding:5px 0 10px}output{font-size:13px;color:#065949;background:#edf7f4;padding:9px;border-radius:6px}
 nav{display:flex;gap:6px}[hidden]{display:none!important}</style>
-<section><header id="fold">AutoDL　自动租赁　 v2.0.4　　 － / ＋</header><main id="main">
+<section><header id="fold">AutoDL　自动租赁　 v2.0.5　　 － / ＋</header><main id="main">
 <nav><button id="list">我的实例 / 克隆</button><button id="new">租用新实例</button></nav>
 <div id="sources"><select id="source"></select><small id="info"></small><button id="clone" class="go">克隆所选实例 · 复制数据盘</button><button id="refresh">刷新实例状态</button></div>
 <div id="rent"><small id="summary"></small>目标显卡<select id="gpu"></select>备选显卡<select id="alt"></select>
@@ -136,6 +138,11 @@ function render(){
   let c=config(),ms=models(),items=ms.map(x=>[x.name,x.name+'　'+x.free+'/'+x.total]);
   const ready=drawGPU(o,ms,items);
   $('summary').textContent=c?(c.id?'克隆 · '+c.id+' · 复制数据盘':'新租 · '+c.im)+'\n'+c.zone+' · CUDA '+c.cuda:'请核对单卡、按量、基础镜像或克隆参数';
+  if(p===NEW){
+   const target=o?.url===location.href?o:c;
+   $('summary').textContent=target?'新租 · '+target.zone+' · 按量单卡\n基础镜像 · '+target.im:
+     '新租 · '+(txt(area())||'未选地区')+'\n'+(baseIssue()||'请在页面选择完整的基础镜像（框架、版本、Python、CUDA）');
+  }
   $('start').disabled=locked||!c||!ms.length||!ready;
   if(!locked&&ms.length&&!ready){say('已选型号不在当前列表，请重新选择或将备选设为无。');return}
   if(!locked&&!deadline)say('待启动。只在一个标签页运行，先停用旧脚本。');
@@ -253,16 +260,72 @@ $('start').onclick=async()=>{
   if(!c||!models.length||!Number.isFinite(cap)||cap<=0)return alert('请填写最高时价并核对配置');
   if(prefKey()!==$('gpu').dataset.zone||!$('gpu').value||!listedGPU(models))return alert('请重新核对地区和显卡型号');
   rememberGPU();
-  if(!confirm([c.id?'克隆 '+c.id+'，复制数据盘':'新租 '+c.im,c.zone+' · '+models.join(' / '),'单卡按量，最高 ￥'+cap+'/时，不扩容。','自动提交一台，开机后持续计费，确认启动？'].join('\n')))return;
+  if(!confirm([c.id?'克隆 '+c.id+'，复制数据盘':'新租 · 基础镜像 '+c.im,c.zone+' · '+models.join(' / '),'单卡按量，最高 ￥'+cap+'/时，不扩容。','自动提交一台，开机后持续计费，确认启动？'].join('\n')))return;
   await atomic(()=>{
    if(order())return err('已有任务或未核实的提交');
    task={...c,cap,models,url:location.href,token:crypto.randomUUID(),state:'watch',time:Date.now()};
    S.setItem(KEY,task.token);save(task);
   });
-  location.reload();
+  if(c.id)location.reload();else startCycle();
  }catch(e){alert(e.message)}
 };
 const same=()=>{let c=config();return c&&['zone','id','im','cuda'].every(k=>task[k]===c[k])};
+function baseIssue(expected){
+ const z=txt(area());
+ if(!z)return '未读取到地区';
+ if(expected&&z!==expected)return '地区未恢复，要求 '+expected+'，当前 '+z;
+ if(!checked('按量计费'))return '请选按量计费';
+ if(!checked('1'))return '请将 GPU 数量设为 1';
+ return '';
+}
+async function waitSetting(fn,reason,rounds=32){
+ for(let i=0;i<rounds;i++){
+  guard();const result=fn();if(result)return result;
+  await sleep(150);
+ }
+ guard();err(typeof reason==='function'?reason():reason);
+}
+async function prepareNew(){
+ if(path()!==NEW)err('新租页面已改变');
+ if(txt(area())!==task.zone){
+  const z=await waitSetting(()=>labels().find(l=>txt(l)===task.zone&&input(l).type==='radio'&&!input(l).disabled),'目标地区不可选：'+task.zone);
+  if(!yes(z))z.click();
+  await settle(700);
+ }
+ await waitSetting(()=>!baseIssue(task.zone)&&models().some(m=>task.models.includes(m.name))&&!busy(),
+  ()=>baseIssue(task.zone)||'目标地区未加载所选显卡，请核对型号',60);
+}
+async function restoreImage(){
+ if(same())return;
+ if(baseIssue(task.zone))err(baseIssue(task.zone));
+ const wanted=parts(task.im);
+ if(wanted.length!==4||!wanted.every(Boolean)||wanted[3]!==task.cuda)err('启动时的基础镜像不完整，请重新选择');
+ say('正在恢复基础镜像：'+task.im);
+ if(!checked('基础镜像')){
+  const radio=await waitSetting(()=>exact('label','基础镜像'),'未找到基础镜像选项');
+  if(!input(radio)||input(radio).disabled)err('基础镜像不可选');
+  radio.click();await settle();
+ }
+ const box=await waitSetting(()=>checked('基础镜像')&&imageBox(),'基础镜像选择框未加载');
+ if(same())return;
+ const columns=()=>all('.el-cascader-menu[role=menu]').filter(visible);
+ if(!columns().length)box.click();
+ const keys=['框架名称','框架版本','Python版本','CUDA版本'];
+ for(let k=0;k<4;k++){
+  if(same())return;
+  const item=await waitSetting(()=>{
+   const col=columns()[k];if(!col)return null;
+   const matches=all('[role=menuitem]',col).filter(e=>visible(e)&&
+    !e.matches('[aria-disabled=true],.is-disabled')&&
+    txt(e).replace(/^(框架名称|框架版本|Python版本|CUDA版本)\s*/,'').trim()===wanted[k]);
+   return matches.length===1&&matches[0];
+  },'无法恢复'+keys[k]+'：'+wanted[k]+'，未提交订单');
+  if(k===3||item.getAttribute('aria-expanded')!=='true')item.click();
+  await sleep(180);guard();
+ }
+ await waitSetting(same,()=>'镜像不一致，要求 '+task.im+'，当前 '+(image()||'空'));
+ await settle(350);
+}
 async function settle(ms=450){
  await sleep(ms);guard();
  for(let n=0;n<16&&busy();n++){await sleep(250);guard()}
@@ -319,7 +382,7 @@ async function submit(h){
 async function retry(reason){
  guard();say(reason+'，等待刷新…');
  await sleep(Math.max(600,5000-performance.now()));
- if(valid()&&same()&&!busy())location.reload();
+ if(valid()&&(task.id?same():path()===NEW&&!baseIssue(task.zone))&&!busy())location.reload();
  else if(valid()&&reason==='平台明确提示无卡')location.reload();
  else err('页面或配置已改变');
 }
@@ -331,12 +394,9 @@ async function cycle(){
   await sleep(250);
  }
  guard();
- if(!task.id&&txt(area())!==task.zone){
-  let z=exact('label',task.zone);if(!z||input(z)?.disabled)err('地区不可选');
-  z.click();await settle(850);
- }
- for(let n=0;n<25&&!same();n++)await sleep(300);
- guard();if(!same())err('地区、计费、卡数或镜像与启动时不符');
+ if(task.id){
+  await waitSetting(same,()=>baseIssue(task.zone)||'克隆源、数据盘或镜像参数已改变',50);
+ }else await prepareNew();
  const available=models().filter(m=>task.models.includes(m.name)&&m.free>0&&m.total>=m.free);
  if(!models().some(m=>task.models.includes(m.name)))err('页面中没有指定型号');
  const candidates=[];
@@ -352,6 +412,7 @@ async function cycle(){
  let h=hosts(best.model,task.cuda,task.cap)[0];
  if(!h)return retry('主机已变化');
  if(!h.radio.checked){(h.radio.closest('label')||h.radio).click();await settle(650)}
+ if(!task.id)await restoreImage();
  if(checked('需要扩容')){
   const exp=all('input').find(e=>visible(e)&&e.placeholder?.includes('容量范围'));
   if(!exp||Number(exp.value)!==0)err('发现数据盘扩容，请手动核对');
