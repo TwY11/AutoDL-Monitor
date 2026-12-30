@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AutoDL 实例与自动租赁
 // @namespace    AutoDL-Monitor
-// @version      2.0.6
+// @version      2.0.7
 // @homepageURL  https://github.com/TwY11/AutoDL-Monitor
 // @updateURL    https://raw.githubusercontent.com/TwY11/AutoDL-Monitor/main/AutoDL.user.js
 // @downloadURL  https://raw.githubusercontent.com/TwY11/AutoDL-Monitor/main/AutoDL.user.js
@@ -70,12 +70,18 @@ panel.style.cssText='position:fixed;right:14px;top:74px;z-index:1999;max-width:9
 const root=panel.attachShadow({mode:'open'}), $=id=>root.getElementById(id);
 root.innerHTML=`<style>
 *{box-sizing:border-box}section{font:14px/1.5 system-ui,sans-serif;width:340px;max-width:94vw;background:white;color:#183045;border:1px solid #c6d9df;box-shadow:0 5px 28px #14364829;border-radius:14px;overflow:hidden}
-header{padding:12px 15px;background:#103747;color:white;cursor:pointer;font-weight:600}main{padding:14px;max-height:72vh;overflow:auto}
+main{padding:14px;max-height:min(72vh,calc(100vh - 66px));overflow:auto}
+#fold{display:flex;align-items:center;justify-content:space-between;gap:8px;border:none;border-radius:0;margin:0;padding:11px 15px;background:#103747;color:white;cursor:grab;font-weight:600;touch-action:none;user-select:none;white-space:nowrap}
+#fold:active{cursor:grabbing}#fold:focus-visible{outline:2px solid #69ead1;outline-offset:-4px}
+#fold span{font-size:12px;color:#bde2e5;font-weight:400}
+#shell.mini{width:max-content;border:0;border-radius:24px;box-shadow:0 3px 12px #10374735}
+#shell.mini #fold{padding:8px 15px;background:#076857}
+#shell.mini #fold span{display:none}
 select,input,button{font:inherit;padding:7px;border:1px solid #b4c7cc;border-radius:7px;background:white;color:#103747;width:100%;margin:3px 0 8px}
 button{cursor:pointer}button.go{background:#007763;color:white;border:none}button:disabled{opacity:.55;cursor:default}
 small,output{display:block;white-space:pre-line;overflow-wrap:anywhere;padding:5px 0 10px}output{font-size:13px;color:#065949;background:#edf7f4;padding:9px;border-radius:6px}
 nav{display:flex;gap:6px}[hidden]{display:none!important}</style>
-<section><header id="fold">AutoDL　自动租赁　 v2.0.6　　 － / ＋</header><main id="main">
+<section id="shell"><button id="fold" type="button" aria-controls="main" aria-expanded="true">自动租赁<span>v2.0.7　收起 −</span></button><main id="main">
 <nav><button id="list">我的实例 / 克隆</button><button id="new">租用新实例</button></nav>
 <div id="sources"><select id="source"></select><small id="info"></small><button id="clone" class="go">克隆所选实例 · 复制数据盘</button><button id="refresh">刷新实例状态</button></div>
 <div id="rent"><small id="summary"></small>目标显卡<select id="gpu"></select>备选显卡<select id="alt"></select>
@@ -85,7 +91,53 @@ nav{display:flex;gap:6px}[hidden]{display:none!important}</style>
 <button id="stop" hidden>停止监控</button><output id="msg">正在读取页面…</output>
 <button id="reset" hidden>已核对实例列表，解除提交锁</button></main></section>`;
 const say=s=>$('msg').textContent=s;
-$('fold').onclick=()=>$('main').hidden=!$('main').hidden;
+function mountFloat(){
+ const key='adl-float-v1',handle=$('fold'),body=$('main'),shell=$('shell');
+ let saved={},drag=null,suppress=false;
+ try{saved=read(L,key)||{}}catch{}
+ function saveFloat(){try{L.setItem(key,JSON.stringify(saved))}catch{}}
+ function place(){
+  if(!panel.isConnected)return;
+  const w=document.documentElement.clientWidth,h=document.documentElement.clientHeight;
+  const box=panel.getBoundingClientRect();
+  const x=Number.isFinite(saved.x)?saved.x:w-box.width-14;
+  const y=Number.isFinite(saved.y)?saved.y:74;
+  panel.style.right='auto';
+  panel.style.left=Math.max(6,Math.min(x,w-box.width-6))+'px';
+  panel.style.top=Math.max(6,Math.min(y,h-box.height-6))+'px';
+ }
+ function fold(){
+  body.hidden=saved.mini===true;
+  shell.classList.toggle('mini',body.hidden);
+  handle.setAttribute('aria-expanded',String(!body.hidden));
+  place();
+ }
+ handle.onpointerdown=e=>{
+  if(e.button!==0||e.isPrimary===false||drag)return;
+  suppress=false;
+  const rect=panel.getBoundingClientRect();
+  handle.setPointerCapture(e.pointerId);
+  drag={id:e.pointerId,x:e.clientX,y:e.clientY,left:rect.left,top:rect.top};
+ };
+ handle.onpointermove=e=>{
+  if(!drag||drag.id!==e.pointerId)return;
+  const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+  if(!suppress&&Math.hypot(dx,dy)<5)return;
+  suppress=true;saved.x=drag.left+dx;saved.y=drag.top+dy;place();
+ };
+ handle.onpointerup=handle.onpointercancel=handle.onlostpointercapture=e=>{
+  if(!drag||drag.id!==e.pointerId)return;
+  drag=null;
+  if(suppress){saved.x=parseFloat(panel.style.left);saved.y=parseFloat(panel.style.top);saveFloat()}
+ };
+ handle.onclick=e=>{
+  if(suppress&&e.detail!==0){suppress=false;return}
+  saved.mini=!body.hidden;fold();saveFloat();
+ };
+ window.addEventListener('resize',place);
+ if(typeof ResizeObserver!=='undefined')new ResizeObserver(place).observe(panel);
+ fold();
+}
 let task=null, running=false, current='',deadline=0;
 // 面板按标签页、模式和地区保留选择，运行中的订单优先。
 function prefKey(){
@@ -456,5 +508,5 @@ setInterval(()=>{
  if(current!==location.href){current=location.href;deadline=0}
  render();
 },1000);
-render();startCycle();
+mountFloat();render();startCycle();
 })();
