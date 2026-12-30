@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AutoDL 实例与自动租赁
 // @namespace    AutoDL-Monitor
-// @version      2.0.5
+// @version      2.0.6
 // @homepageURL  https://github.com/TwY11/AutoDL-Monitor
 // @updateURL    https://raw.githubusercontent.com/TwY11/AutoDL-Monitor/main/AutoDL.user.js
 // @downloadURL  https://raw.githubusercontent.com/TwY11/AutoDL-Monitor/main/AutoDL.user.js
@@ -75,7 +75,7 @@ select,input,button{font:inherit;padding:7px;border:1px solid #b4c7cc;border-rad
 button{cursor:pointer}button.go{background:#007763;color:white;border:none}button:disabled{opacity:.55;cursor:default}
 small,output{display:block;white-space:pre-line;overflow-wrap:anywhere;padding:5px 0 10px}output{font-size:13px;color:#065949;background:#edf7f4;padding:9px;border-radius:6px}
 nav{display:flex;gap:6px}[hidden]{display:none!important}</style>
-<section><header id="fold">AutoDL　自动租赁　 v2.0.5　　 － / ＋</header><main id="main">
+<section><header id="fold">AutoDL　自动租赁　 v2.0.6　　 － / ＋</header><main id="main">
 <nav><button id="list">我的实例 / 克隆</button><button id="new">租用新实例</button></nav>
 <div id="sources"><select id="source"></select><small id="info"></small><button id="clone" class="go">克隆所选实例 · 复制数据盘</button><button id="refresh">刷新实例状态</button></div>
 <div id="rent"><small id="summary"></small>目标显卡<select id="gpu"></select>备选显卡<select id="alt"></select>
@@ -355,35 +355,51 @@ function verify(h){
  if(buttons.length!==1||buttons[0].disabled||buttons[0].matches('.is-disabled,.is-loading,[aria-disabled=true]'))err('创建按钮不可用');
  return buttons[0];
 }
+// 只认本轮提交后显示的明确库存拒绝提示，不能用页面库存数字判断订单失败。
+function stockRejection(){
+ const notices=[...all('[role=dialog],.el-message-box,.el-message'),
+  ...all('[role=alert],[role=alertdialog],.el-notification,.el-message-box__message,.el-message__content,.el-notification__content')];
+ for(const n of notices){
+  if(!visible(n))continue;
+  const msg=txt(n).replace(/\s+/g,'').replace(/,/g,'，');
+  if(/当前主机已满租，?请更换其[它他]主机/.test(msg))return '当前主机已满租';
+  if(/该主机空闲GPU数量不足，?请更换主机/i.test(msg))return '该主机空闲GPU数量不足';
+ }
+ return '';
+}
 async function submit(h){
- await atomic(()=>{
+ const sent=await atomic(()=>{
   let btn=verify(h);
+  if(stockRejection())return false;
   task={...task,state:'submit',model:h.model,host:h.id,price:h.price,time:Date.now()};
   save(task);
   if(order()?.state!=='submit'||order()?.token!==task.token)err('提交锁写入失败');
-  say('已锁定 '+h.model+'，提交中…');btn.click();
+  say('已锁定 '+h.model+'，提交中…');btn.click();return true;
  });
- for(let i=0;i<40;i++){
-  await sleep(300);
+ if(sent===false)return retry('刷新过期库存提示',true);
+ for(let i=0;i<80;i++){
+  await sleep(150);
   if(path()===LIST||location.href!==task.url)break;
-  let dialogs=all('[role=dialog],.el-message-box,.el-message').filter(visible);
-  if(dialogs.some(d=>txt(d).includes('该主机空闲GPU数量不足，请更换主机'))){
+  const refusal=stockRejection();
+  if(refusal){
    await atomic(()=>{
-    if(order()?.token!==task.token||order().state!=='submit')return;
+    const currentOrder=order();
+    if(currentOrder?.token!==task.token||currentOrder.state!=='submit'||currentOrder.time!==task.time||
+       currentOrder.host!==h.id||S.getItem(KEY)!==task.token||location.href!==task.url)return;
     task={...task,state:'watch',time:Date.now()};save(task);
    });
-   if(valid())return retry('平台明确提示无卡');
+   if(valid())return retry(refusal+'，继续监控',true);
    break;
   }
  }
  S.removeItem(KEY);running=false;
  notify('已尝试创建 '+h.model+'，请核对实例列表。自动下单已锁定。');render();
 }
-async function retry(reason){
+async function retry(reason,stockDenied=false){
  guard();say(reason+'，等待刷新…');
  await sleep(Math.max(600,5000-performance.now()));
  if(valid()&&(task.id?same():path()===NEW&&!baseIssue(task.zone))&&!busy())location.reload();
- else if(valid()&&reason==='平台明确提示无卡')location.reload();
+ else if(valid()&&stockDenied)location.reload();
  else err('页面或配置已改变');
 }
 async function cycle(){
